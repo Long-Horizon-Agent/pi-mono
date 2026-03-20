@@ -61,6 +61,10 @@ export interface ProxyStreamOptions extends SimpleStreamOptions {
 	authToken: string;
 	/** Proxy server URL (e.g., "https://genai.example.com") */
 	proxyUrl: string;
+	/** Client identifier */
+	client: "desktop-app";
+	/** Client version */
+	clientVersion: string;
 }
 
 /**
@@ -123,6 +127,8 @@ export function streamProxy(model: Model<any>, context: Context, options: ProxyS
 				headers: {
 					Authorization: `Bearer ${options.authToken}`,
 					"Content-Type": "application/json",
+					"X-Client": options.client,
+					"X-Client-Version": options.clientVersion,
 				},
 				body: JSON.stringify({
 					model,
@@ -131,6 +137,14 @@ export function streamProxy(model: Model<any>, context: Context, options: ProxyS
 						temperature: options.temperature,
 						maxTokens: options.maxTokens,
 						reasoning: options.reasoning,
+						thinkingBudgets: options.thinkingBudgets,
+						transport: options.transport,
+						apiKey: options.apiKey,
+						sessionId: options.sessionId,
+						maxRetryDelayMs: options.maxRetryDelayMs,
+						headers: options.headers,
+						metadata: options.metadata,
+						cacheRetention: options.cacheRetention,
 					},
 				}),
 				signal: options.signal,
