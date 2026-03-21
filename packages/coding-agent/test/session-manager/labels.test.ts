@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 import { type LabelEntry, SessionManager } from "../../src/core/session-manager.js";
 
 describe("SessionManager labels", () => {
-	it("sets and gets labels", () => {
-		const session = SessionManager.inMemory();
+	it("sets and gets labels", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msgId = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		const msgId = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
 
 		// No label initially
 		expect(session.getLabel(msgId)).toBeUndefined();
 
 		// Set a label
-		const labelId = session.appendLabelChange(msgId, "checkpoint");
+		const labelId = await session.appendLabelChange(msgId, "checkpoint");
 		expect(session.getLabel(msgId)).toBe("checkpoint");
 
 		// Label entry should be in entries
@@ -23,36 +23,36 @@ describe("SessionManager labels", () => {
 		expect(labelEntry.label).toBe("checkpoint");
 	});
 
-	it("clears labels with undefined", () => {
-		const session = SessionManager.inMemory();
+	it("clears labels with undefined", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msgId = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		const msgId = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
 
-		session.appendLabelChange(msgId, "checkpoint");
+		await session.appendLabelChange(msgId, "checkpoint");
 		expect(session.getLabel(msgId)).toBe("checkpoint");
 
 		// Clear the label
-		session.appendLabelChange(msgId, undefined);
+		await session.appendLabelChange(msgId, undefined);
 		expect(session.getLabel(msgId)).toBeUndefined();
 	});
 
-	it("last label wins", () => {
-		const session = SessionManager.inMemory();
+	it("last label wins", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msgId = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		const msgId = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
 
-		session.appendLabelChange(msgId, "first");
-		session.appendLabelChange(msgId, "second");
-		session.appendLabelChange(msgId, "third");
+		await session.appendLabelChange(msgId, "first");
+		await session.appendLabelChange(msgId, "second");
+		await session.appendLabelChange(msgId, "third");
 
 		expect(session.getLabel(msgId)).toBe("third");
 	});
 
-	it("labels are included in tree nodes", () => {
-		const session = SessionManager.inMemory();
+	it("labels are included in tree nodes", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msg1Id = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
-		const msg2Id = session.appendMessage({
+		const msg1Id = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		const msg2Id = await session.appendMessage({
 			role: "assistant",
 			content: [{ type: "text", text: "hi" }],
 			api: "anthropic-messages",
@@ -70,8 +70,8 @@ describe("SessionManager labels", () => {
 			timestamp: 2,
 		});
 
-		session.appendLabelChange(msg1Id, "start");
-		session.appendLabelChange(msg2Id, "response");
+		await session.appendLabelChange(msg1Id, "start");
+		await session.appendLabelChange(msg2Id, "response");
 
 		const tree = session.getTree();
 
@@ -84,11 +84,11 @@ describe("SessionManager labels", () => {
 		expect(msg2Node?.label).toBe("response");
 	});
 
-	it("labels are preserved in createBranchedSession", () => {
-		const session = SessionManager.inMemory();
+	it("labels are preserved in createBranchedSession", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msg1Id = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
-		const msg2Id = session.appendMessage({
+		const msg1Id = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		const msg2Id = await session.appendMessage({
 			role: "assistant",
 			content: [{ type: "text", text: "hi" }],
 			api: "anthropic-messages",
@@ -106,11 +106,11 @@ describe("SessionManager labels", () => {
 			timestamp: 2,
 		});
 
-		session.appendLabelChange(msg1Id, "important");
-		session.appendLabelChange(msg2Id, "also-important");
+		await session.appendLabelChange(msg1Id, "important");
+		await session.appendLabelChange(msg2Id, "also-important");
 
 		// Branch from msg2 (in-memory mode returns null, but updates internal state)
-		session.createBranchedSession(msg2Id);
+		await session.createBranchedSession(msg2Id);
 
 		// Labels should be preserved
 		expect(session.getLabel(msg1Id)).toBe("important");
@@ -122,11 +122,11 @@ describe("SessionManager labels", () => {
 		expect(labelEntries).toHaveLength(2);
 	});
 
-	it("labels not on path are not preserved in createBranchedSession", () => {
-		const session = SessionManager.inMemory();
+	it("labels not on path are not preserved in createBranchedSession", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msg1Id = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
-		const msg2Id = session.appendMessage({
+		const msg1Id = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		const msg2Id = await session.appendMessage({
 			role: "assistant",
 			content: [{ type: "text", text: "hi" }],
 			api: "anthropic-messages",
@@ -143,15 +143,15 @@ describe("SessionManager labels", () => {
 			stopReason: "stop",
 			timestamp: 2,
 		});
-		const msg3Id = session.appendMessage({ role: "user", content: "followup", timestamp: 3 });
+		const msg3Id = await session.appendMessage({ role: "user", content: "followup", timestamp: 3 });
 
 		// Label all messages
-		session.appendLabelChange(msg1Id, "first");
-		session.appendLabelChange(msg2Id, "second");
-		session.appendLabelChange(msg3Id, "third");
+		await session.appendLabelChange(msg1Id, "first");
+		await session.appendLabelChange(msg2Id, "second");
+		await session.appendLabelChange(msg3Id, "third");
 
 		// Branch from msg2 (excludes msg3)
-		session.createBranchedSession(msg2Id);
+		await session.createBranchedSession(msg2Id);
 
 		// Only labels for msg1 and msg2 should be preserved
 		expect(session.getLabel(msg1Id)).toBe("first");
@@ -159,20 +159,20 @@ describe("SessionManager labels", () => {
 		expect(session.getLabel(msg3Id)).toBeUndefined();
 	});
 
-	it("labels are not included in buildSessionContext", () => {
-		const session = SessionManager.inMemory();
+	it("labels are not included in buildSessionContext", async () => {
+		const session = await SessionManager.inMemory();
 
-		const msgId = session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
-		session.appendLabelChange(msgId, "checkpoint");
+		const msgId = await session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		await session.appendLabelChange(msgId, "checkpoint");
 
 		const ctx = session.buildSessionContext();
 		expect(ctx.messages).toHaveLength(1);
 		expect(ctx.messages[0].role).toBe("user");
 	});
 
-	it("throws when labeling non-existent entry", () => {
-		const session = SessionManager.inMemory();
+	it("throws when labeling non-existent entry", async () => {
+		const session = await SessionManager.inMemory();
 
-		expect(() => session.appendLabelChange("non-existent", "label")).toThrow("Entry non-existent not found");
+		await expect(session.appendLabelChange("non-existent", "label")).rejects.toThrow("Entry non-existent not found");
 	});
 });

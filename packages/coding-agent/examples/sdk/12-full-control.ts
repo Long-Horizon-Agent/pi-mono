@@ -68,7 +68,7 @@ const { session } = await createAgentSession({
 	resourceLoader,
 	// Use factory functions with the same cwd to ensure path resolution works correctly
 	tools: [createReadTool(cwd), createBashTool(cwd)],
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 	settingsManager,
 });
 

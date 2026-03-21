@@ -45,7 +45,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 		}
 	});
 
-	function createSession(inMemory = false) {
+	async function createSession(inMemory = false) {
 		const model = getModel("anthropic", "claude-sonnet-4-5")!;
 		const agent = new Agent({
 			getApiKey: () => API_KEY,
@@ -56,7 +56,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 			},
 		});
 
-		sessionManager = inMemory ? SessionManager.inMemory() : SessionManager.create(tempDir);
+		sessionManager = inMemory ? await SessionManager.inMemory() : await SessionManager.create(tempDir);
 		const settingsManager = SettingsManager.create(tempDir, tempDir);
 		// Use minimal keepRecentTokens so small test conversations have something to summarize
 		settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
@@ -81,7 +81,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 	}
 
 	it("should trigger manual compaction via compact()", async () => {
-		createSession();
+		await createSession();
 
 		// Send a few prompts to build up history
 		await session.prompt("What is 2+2? Reply with just the number.");
@@ -107,7 +107,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 	}, 120000);
 
 	it("should maintain valid session state after compaction", async () => {
-		createSession();
+		await createSession();
 
 		// Build up history
 		await session.prompt("What is the capital of France? One word answer.");
@@ -132,7 +132,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 	}, 180000);
 
 	it("should persist compaction to session file", async () => {
-		createSession();
+		await createSession();
 
 		await session.prompt("Say hello");
 		await session.agent.waitForIdle();
@@ -160,7 +160,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 	}, 120000);
 
 	it("should work with --no-session mode (in-memory only)", async () => {
-		createSession(true); // in-memory mode
+		await createSession(true); // in-memory mode
 
 		// Send prompts
 		await session.prompt("What is 2+2? Reply with just the number.");
@@ -182,7 +182,7 @@ describe.skipIf(!API_KEY)("AgentSession compaction e2e", () => {
 	}, 120000);
 
 	it("should emit correct events during auto-compaction", async () => {
-		createSession();
+		await createSession();
 
 		// Build some history
 		await session.prompt("Say hello");

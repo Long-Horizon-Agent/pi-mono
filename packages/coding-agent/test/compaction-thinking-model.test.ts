@@ -56,7 +56,7 @@ describe.skipIf(!HAS_ANTIGRAVITY_AUTH)("Compaction with thinking models (Antigra
 		}
 	});
 
-	function createSession(
+	async function createSession(
 		modelId: "claude-opus-4-5-thinking" | "claude-sonnet-4-5",
 		thinkingLevel: ThinkingLevel = "high",
 	) {
@@ -75,7 +75,7 @@ describe.skipIf(!HAS_ANTIGRAVITY_AUTH)("Compaction with thinking models (Antigra
 			},
 		});
 
-		const sessionManager = SessionManager.inMemory();
+		const sessionManager = await SessionManager.inMemory();
 		const settingsManager = SettingsManager.create(tempDir, tempDir);
 		// Use minimal keepRecentTokens so small test conversations have something to summarize
 		// settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
@@ -98,7 +98,7 @@ describe.skipIf(!HAS_ANTIGRAVITY_AUTH)("Compaction with thinking models (Antigra
 	}
 
 	it("should compact successfully with claude-opus-4-5-thinking and thinking level high", async () => {
-		createSession("claude-opus-4-5-thinking", "high");
+		await createSession("claude-opus-4-5-thinking", "high");
 
 		// Send a simple prompt
 		await session.prompt("Write down the first 10 prime numbers.");
@@ -125,7 +125,7 @@ describe.skipIf(!HAS_ANTIGRAVITY_AUTH)("Compaction with thinking models (Antigra
 	}, 180000);
 
 	it("should compact successfully with claude-sonnet-4-5 (non-thinking) for comparison", async () => {
-		createSession("claude-sonnet-4-5", "off");
+		await createSession("claude-sonnet-4-5", "off");
 
 		await session.prompt("Write down the first 10 prime numbers.");
 		await session.agent.waitForIdle();
@@ -162,7 +162,7 @@ describe.skipIf(!HAS_ANTHROPIC_AUTH)("Compaction with thinking models (Anthropic
 		}
 	});
 
-	function createSession(model: Model<any>, thinkingLevel: ThinkingLevel = "high") {
+	async function createSession(model: Model<any>, thinkingLevel: ThinkingLevel = "high") {
 		const agent = new Agent({
 			getApiKey: () => API_KEY,
 			initialState: {
@@ -173,7 +173,7 @@ describe.skipIf(!HAS_ANTHROPIC_AUTH)("Compaction with thinking models (Anthropic
 			},
 		});
 
-		const sessionManager = SessionManager.inMemory();
+		const sessionManager = await SessionManager.inMemory();
 		const settingsManager = SettingsManager.create(tempDir, tempDir);
 
 		const authStorage = getRealAuthStorage();
@@ -195,7 +195,7 @@ describe.skipIf(!HAS_ANTHROPIC_AUTH)("Compaction with thinking models (Anthropic
 
 	it("should compact successfully with claude-sonnet-4-5 and thinking level high", async () => {
 		const model = getModel("anthropic", "claude-sonnet-4-5")!;
-		createSession(model, "high");
+		await createSession(model, "high");
 
 		// Send a simple prompt
 		await session.prompt("Write down the first 10 prime numbers.");

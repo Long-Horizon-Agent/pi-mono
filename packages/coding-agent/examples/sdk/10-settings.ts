@@ -19,7 +19,7 @@ settingsManager.applyOverrides({
 
 await createAgentSession({
 	settingsManager,
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 
 console.log("Session created with custom settings");
@@ -45,7 +45,7 @@ const inMemorySettings = SettingsManager.inMemory({
 
 await createAgentSession({
 	settingsManager: inMemorySettings,
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 
 console.log("Test session created with in-memory settings");

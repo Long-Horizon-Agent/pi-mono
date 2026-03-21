@@ -41,7 +41,7 @@ describe.skipIf(!API_KEY)("AgentSession forking", () => {
 		}
 	});
 
-	function createSession(noSession: boolean = false) {
+	async function createSession(noSession: boolean = false) {
 		const model = getModel("anthropic", "claude-sonnet-4-5")!;
 		const agent = new Agent({
 			getApiKey: () => API_KEY,
@@ -52,7 +52,7 @@ describe.skipIf(!API_KEY)("AgentSession forking", () => {
 			},
 		});
 
-		sessionManager = noSession ? SessionManager.inMemory() : SessionManager.create(tempDir);
+		sessionManager = noSession ? await SessionManager.inMemory() : await SessionManager.create(tempDir);
 		const settingsManager = SettingsManager.create(tempDir, tempDir);
 		const authStorage = AuthStorage.create(join(tempDir, "auth.json"));
 		const modelRegistry = new ModelRegistry(authStorage, tempDir);
@@ -73,7 +73,7 @@ describe.skipIf(!API_KEY)("AgentSession forking", () => {
 	}
 
 	it("should allow forking from single message", async () => {
-		createSession();
+		await createSession();
 
 		// Send one message
 		await session.prompt("Say hello");
@@ -98,7 +98,7 @@ describe.skipIf(!API_KEY)("AgentSession forking", () => {
 	});
 
 	it("should support in-memory forking in --no-session mode", async () => {
-		createSession(true);
+		await createSession(true);
 
 		// Verify sessions are disabled
 		expect(session.sessionFile).toBeUndefined();
@@ -127,7 +127,7 @@ describe.skipIf(!API_KEY)("AgentSession forking", () => {
 	});
 
 	it("should fork from middle of conversation", async () => {
-		createSession();
+		await createSession();
 
 		// Send multiple messages
 		await session.prompt("Say one");

@@ -138,11 +138,11 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	it("truncates and rewrites empty file with valid header", () => {
+	it("truncates and rewrites empty file with valid header", async () => {
 		const emptyFile = join(tempDir, "empty.jsonl");
 		writeFileSync(emptyFile, "");
 
-		const sm = SessionManager.open(emptyFile, tempDir);
+		const sm = await SessionManager.open(emptyFile, tempDir);
 
 		// Should have created a new session with valid header
 		expect(sm.getSessionId()).toBeTruthy();
@@ -158,7 +158,7 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 		expect(header.id).toBe(sm.getSessionId());
 	});
 
-	it("truncates and rewrites file without valid header", () => {
+	it("truncates and rewrites file without valid header", async () => {
 		const noHeaderFile = join(tempDir, "no-header.jsonl");
 		// File with messages but no session header (corrupted state)
 		writeFileSync(
@@ -166,7 +166,7 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 			'{"type":"message","id":"abc","parentId":"orphaned","timestamp":"2025-01-01T00:00:00Z","message":{"role":"assistant","content":"test"}}\n',
 		);
 
-		const sm = SessionManager.open(noHeaderFile, tempDir);
+		const sm = await SessionManager.open(noHeaderFile, tempDir);
 
 		// Should have created a new session with valid header
 		expect(sm.getSessionId()).toBeTruthy();
@@ -182,26 +182,26 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 		expect(header.id).toBe(sm.getSessionId());
 	});
 
-	it("preserves explicit session file path when recovering from corrupted file", () => {
+	it("preserves explicit session file path when recovering from corrupted file", async () => {
 		const explicitPath = join(tempDir, "my-session.jsonl");
 		writeFileSync(explicitPath, "");
 
-		const sm = SessionManager.open(explicitPath, tempDir);
+		const sm = await SessionManager.open(explicitPath, tempDir);
 
 		// The session file path should be preserved
 		expect(sm.getSessionFile()).toBe(explicitPath);
 	});
 
-	it("subsequent loads of recovered file work correctly", () => {
+	it("subsequent loads of recovered file work correctly", async () => {
 		const corruptedFile = join(tempDir, "corrupted.jsonl");
 		writeFileSync(corruptedFile, "garbage content\n");
 
 		// First open recovers the file
-		const sm1 = SessionManager.open(corruptedFile, tempDir);
+		const sm1 = await SessionManager.open(corruptedFile, tempDir);
 		const sessionId = sm1.getSessionId();
 
 		// Second open should load the recovered file successfully
-		const sm2 = SessionManager.open(corruptedFile, tempDir);
+		const sm2 = await SessionManager.open(corruptedFile, tempDir);
 		expect(sm2.getSessionId()).toBe(sessionId);
 		expect(sm2.getHeader()?.type).toBe("session");
 	});

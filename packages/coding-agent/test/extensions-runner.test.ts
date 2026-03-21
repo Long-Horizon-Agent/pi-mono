@@ -21,11 +21,11 @@ describe("ExtensionRunner", () => {
 	let modelRegistry: ModelRegistry;
 	const defaultKeybindings = new KeybindingsManager().getEffectiveConfig();
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-runner-test-"));
 		extensionsDir = path.join(tempDir, "extensions");
 		fs.mkdirSync(extensionsDir);
-		sessionManager = SessionManager.inMemory();
+		sessionManager = await SessionManager.inMemory();
 		const authStorage = AuthStorage.create(path.join(tempDir, "auth.json"));
 		modelRegistry = new ModelRegistry(authStorage);
 	});
@@ -54,10 +54,10 @@ describe("ExtensionRunner", () => {
 	const extensionActions: ExtensionActions = {
 		sendMessage: () => {},
 		sendUserMessage: () => {},
-		appendEntry: () => {},
-		setSessionName: () => {},
+		appendEntry: async () => {},
+		setSessionName: async () => {},
 		getSessionName: () => undefined,
-		setLabel: () => {},
+		setLabel: async () => {},
 		getActiveTools: () => [],
 		getAllTools: () => [],
 		setActiveTools: () => {},
@@ -65,7 +65,7 @@ describe("ExtensionRunner", () => {
 		getCommands: () => [],
 		setModel: async () => false,
 		getThinkingLevel: () => "off",
-		setThinkingLevel: () => {},
+		setThinkingLevel: async () => {},
 	};
 
 	const extensionContextActions: ExtensionContextActions = {

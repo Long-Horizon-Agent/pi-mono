@@ -222,20 +222,20 @@ function createExtensionAPI(
 			runtime.sendUserMessage(content, options);
 		},
 
-		appendEntry(customType: string, data?: unknown): void {
-			runtime.appendEntry(customType, data);
+		appendEntry(customType: string, data?: unknown): Promise<void> {
+			return runtime.appendEntry(customType, data);
 		},
 
-		setSessionName(name: string): void {
-			runtime.setSessionName(name);
+		setSessionName(name: string): Promise<void> {
+			return runtime.setSessionName(name);
 		},
 
 		getSessionName(): string | undefined {
 			return runtime.getSessionName();
 		},
 
-		setLabel(entryId: string, label: string | undefined): void {
-			runtime.setLabel(entryId, label);
+		setLabel(entryId: string, label: string | undefined): Promise<void> {
+			return runtime.setLabel(entryId, label);
 		},
 
 		exec(command: string, args: string[], options?: ExecOptions) {
@@ -267,7 +267,7 @@ function createExtensionAPI(
 		},
 
 		setThinkingLevel(level) {
-			runtime.setThinkingLevel(level);
+			return runtime.setThinkingLevel(level);
 		},
 
 		registerProvider(name: string, config: ProviderConfig) {

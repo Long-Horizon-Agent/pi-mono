@@ -12,7 +12,7 @@ const authStorage = AuthStorage.create();
 const modelRegistry = new ModelRegistry(authStorage);
 
 await createAgentSession({
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 	authStorage,
 	modelRegistry,
 });
@@ -23,7 +23,7 @@ const customAuthStorage = AuthStorage.create("/tmp/my-app/auth.json");
 const customModelRegistry = new ModelRegistry(customAuthStorage, "/tmp/my-app/models.json");
 
 await createAgentSession({
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 	authStorage: customAuthStorage,
 	modelRegistry: customModelRegistry,
 });
@@ -32,7 +32,7 @@ console.log("Session with custom auth storage location");
 // Runtime API key override (not persisted to disk)
 authStorage.setRuntimeApiKey("anthropic", "sk-my-temp-key");
 await createAgentSession({
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 	authStorage,
 	modelRegistry,
 });
@@ -41,7 +41,7 @@ console.log("Session with runtime API key override");
 // No models.json - only built-in models
 const simpleRegistry = new ModelRegistry(authStorage); // null = no models.json
 await createAgentSession({
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 	authStorage,
 	modelRegistry: simpleRegistry,
 });

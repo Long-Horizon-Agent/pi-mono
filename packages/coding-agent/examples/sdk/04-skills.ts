@@ -40,7 +40,7 @@ if (diagnostics.length > 0) {
 
 await createAgentSession({
 	resourceLoader: loader,
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 
 console.log("Session created with filtered skills");

@@ -424,9 +424,9 @@ function validateForkFlags(parsed: Args): void {
 	}
 }
 
-function forkSessionOrExit(sourcePath: string, cwd: string, sessionDir?: string): SessionManager {
+async function forkSessionOrExit(sourcePath: string, cwd: string, sessionDir?: string): Promise<SessionManager> {
 	try {
-		return SessionManager.forkFrom(sourcePath, cwd, sessionDir);
+		return await SessionManager.forkFrom(sourcePath, cwd, sessionDir);
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(chalk.red(`Error: ${message}`));
@@ -440,7 +440,7 @@ async function createSessionManager(
 	extensions: LoadExtensionsResult,
 ): Promise<SessionManager | undefined> {
 	if (parsed.noSession) {
-		return SessionManager.inMemory();
+		return await SessionManager.inMemory();
 	}
 
 	// CLI flag takes precedence, otherwise ask extensions for custom session directory
@@ -456,7 +456,7 @@ async function createSessionManager(
 			case "path":
 			case "local":
 			case "global":
-				return forkSessionOrExit(resolved.path, cwd, effectiveSessionDir);
+				return await forkSessionOrExit(resolved.path, cwd, effectiveSessionDir);
 
 			case "not_found":
 				console.error(chalk.red(`No session found matching '${resolved.arg}'`));
@@ -470,7 +470,7 @@ async function createSessionManager(
 		switch (resolved.type) {
 			case "path":
 			case "local":
-				return SessionManager.open(resolved.path, effectiveSessionDir);
+				return await SessionManager.open(resolved.path, effectiveSessionDir);
 
 			case "global": {
 				// Session found in different project - ask user if they want to fork
@@ -480,7 +480,7 @@ async function createSessionManager(
 					console.log(chalk.dim("Aborted."));
 					process.exit(0);
 				}
-				return forkSessionOrExit(resolved.path, cwd, effectiveSessionDir);
+				return await forkSessionOrExit(resolved.path, cwd, effectiveSessionDir);
 			}
 
 			case "not_found":
@@ -489,12 +489,12 @@ async function createSessionManager(
 		}
 	}
 	if (parsed.continue) {
-		return SessionManager.continueRecent(cwd, effectiveSessionDir);
+		return await SessionManager.continueRecent(cwd, effectiveSessionDir);
 	}
 	// --resume is handled separately (needs picker UI)
 	// If effective session dir is set, create new session there
 	if (effectiveSessionDir) {
-		return SessionManager.create(cwd, effectiveSessionDir);
+		return await SessionManager.create(cwd, effectiveSessionDir);
 	}
 	// Default case (new session) returns undefined, SDK will create one
 	return undefined;
@@ -785,7 +785,7 @@ export async function main(args: string[]) {
 			stopThemeWatcher();
 			process.exit(0);
 		}
-		sessionManager = SessionManager.open(selectedPath, effectiveSessionDir);
+		sessionManager = await SessionManager.open(selectedPath, effectiveSessionDir);
 	}
 
 	const { options: sessionOptions, cliThinkingFromModel } = buildSessionOptions(
@@ -831,7 +831,7 @@ export async function main(args: string[]) {
 			effectiveThinking = "high";
 		}
 		if (effectiveThinking !== session.thinkingLevel) {
-			session.setThinkingLevel(effectiveThinking);
+			await session.setThinkingLevel(effectiveThinking);
 		}
 	}
 

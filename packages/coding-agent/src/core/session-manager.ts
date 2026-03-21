@@ -1,20 +1,9 @@
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ImageContent, Message, TextContent } from "@mariozechner/pi-ai";
 import { randomUUID } from "crypto";
-import {
-	appendFileSync,
-	closeSync,
-	existsSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readSync,
-	statSync,
-	writeFileSync,
-} from "fs";
-import { readdir, readFile, stat } from "fs/promises";
-import { join, resolve } from "path";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "fs";
+import { appendFile, mkdir, open, readdir, readFile, stat, writeFile } from "fs/promises";
+import { dirname, join, resolve } from "path";
 import { getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
 import {
 	type BashExecutionMessage,
@@ -176,6 +165,28 @@ export interface SessionInfo {
 	messageCount: number;
 	firstMessage: string;
 	allMessagesText: string;
+}
+
+/** Opaque session handle (e.g. absolute .jsonl path for the file backend). */
+export type SessionKey = string;
+
+export interface SessionListScope {
+	cwd: string;
+	/** Logical grouping for listing (default file layout: directory path). */
+	sessionDir: string;
+}
+
+export type SessionListProgress = (loaded: number, total: number) => void;
+
+export interface SessionStore {
+	exists(key: SessionKey): Promise<boolean>;
+	read(key: SessionKey): Promise<FileEntry[]>;
+	write(key: SessionKey, entries: FileEntry[]): Promise<void>;
+	append(key: SessionKey, entries: FileEntry[]): Promise<void>;
+	allocateNewKey(scope: SessionListScope, sessionId: string, isoTimestamp: string): Promise<SessionKey>;
+	list(scope: SessionListScope, onProgress?: SessionListProgress): Promise<SessionInfo[]>;
+	/** Scan all project session directories under the agent sessions root (file backend only). */
+	listAll(onProgress?: SessionListProgress): Promise<SessionInfo[]>;
 }
 
 export type ReadonlySessionManager = Pick<
@@ -418,41 +429,28 @@ export function buildSessionContext(
  * Compute the default session directory for a cwd.
  * Encodes cwd into a safe directory name under ~/.pi/agent/sessions/.
  */
-function getDefaultSessionDir(cwd: string): string {
+export async function ensureDefaultSessionDir(cwd: string): Promise<string> {
 	const safePath = `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
 	const sessionDir = join(getDefaultAgentDir(), "sessions", safePath);
-	if (!existsSync(sessionDir)) {
-		mkdirSync(sessionDir, { recursive: true });
-	}
+	await mkdir(sessionDir, { recursive: true });
 	return sessionDir;
+}
+
+/** Validate parsed lines: require a proper session header as first entry. */
+export function normalizeLoadedFileEntries(raw: FileEntry[]): FileEntry[] {
+	if (raw.length === 0) return raw;
+	const header = raw[0];
+	if (header.type !== "session" || typeof (header as SessionHeader).id !== "string") {
+		return [];
+	}
+	return raw;
 }
 
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	if (!existsSync(filePath)) return [];
-
 	const content = readFileSync(filePath, "utf8");
-	const entries: FileEntry[] = [];
-	const lines = content.trim().split("\n");
-
-	for (const line of lines) {
-		if (!line.trim()) continue;
-		try {
-			const entry = JSON.parse(line) as FileEntry;
-			entries.push(entry);
-		} catch {
-			// Skip malformed lines
-		}
-	}
-
-	// Validate session header
-	if (entries.length === 0) return entries;
-	const header = entries[0];
-	if (header.type !== "session" || typeof (header as any).id !== "string") {
-		return [];
-	}
-
-	return entries;
+	return normalizeLoadedFileEntries(parseSessionEntries(content));
 }
 
 function isValidSessionFile(filePath: string): boolean {
@@ -539,113 +537,216 @@ function getSessionModifiedDate(entries: FileEntry[], header: SessionHeader, sta
 	return !Number.isNaN(headerTime) ? new Date(headerTime) : statsMtime;
 }
 
-async function buildSessionInfo(filePath: string): Promise<SessionInfo | null> {
+export function buildSessionInfoFromEntries(
+	sessionKey: SessionKey,
+	entries: FileEntry[],
+	statsMtime: Date,
+): SessionInfo | null {
+	if (entries.length === 0) return null;
+	const header = entries[0];
+	if (header.type !== "session") return null;
+	const h = header as SessionHeader;
+
+	let messageCount = 0;
+	let firstMessage = "";
+	const allMessages: string[] = [];
+	let name: string | undefined;
+
+	for (const entry of entries) {
+		if (entry.type === "session_info") {
+			const infoEntry = entry as SessionInfoEntry;
+			name = infoEntry.name?.trim() || undefined;
+		}
+
+		if (entry.type !== "message") continue;
+		messageCount++;
+
+		const message = (entry as SessionMessageEntry).message;
+		if (!isMessageWithContent(message)) continue;
+		if (message.role !== "user" && message.role !== "assistant") continue;
+
+		const textContent = extractTextContent(message);
+		if (!textContent) continue;
+
+		allMessages.push(textContent);
+		if (!firstMessage && message.role === "user") {
+			firstMessage = textContent;
+		}
+	}
+
+	const cwd = typeof h.cwd === "string" ? h.cwd : "";
+	const parentSessionPath = h.parentSession;
+	const modified = getSessionModifiedDate(entries, h, statsMtime);
+
+	return {
+		path: sessionKey,
+		id: h.id,
+		cwd,
+		name,
+		parentSessionPath,
+		created: new Date(h.timestamp),
+		modified,
+		messageCount,
+		firstMessage: firstMessage || "(no messages)",
+		allMessagesText: allMessages.join(" "),
+	};
+}
+
+async function isValidSessionFileAsync(filePath: string): Promise<boolean> {
 	try {
-		const content = await readFile(filePath, "utf8");
-		const entries: FileEntry[] = [];
-		const lines = content.trim().split("\n");
+		const fh = await open(filePath, "r");
+		const buffer = Buffer.alloc(512);
+		const { bytesRead } = await fh.read(buffer, 0, 512, 0);
+		await fh.close();
+		const firstLine = buffer.toString("utf8", 0, bytesRead).split("\n")[0];
+		if (!firstLine) return false;
+		const hdr = JSON.parse(firstLine) as { type?: string; id?: string };
+		return hdr.type === "session" && typeof hdr.id === "string";
+	} catch {
+		return false;
+	}
+}
 
-		for (const line of lines) {
-			if (!line.trim()) continue;
-			try {
-				entries.push(JSON.parse(line) as FileEntry);
-			} catch {
-				// Skip malformed lines
-			}
-		}
-
-		if (entries.length === 0) return null;
-		const header = entries[0];
-		if (header.type !== "session") return null;
-
-		const stats = await stat(filePath);
-		let messageCount = 0;
-		let firstMessage = "";
-		const allMessages: string[] = [];
-		let name: string | undefined;
-
-		for (const entry of entries) {
-			// Extract session name (use latest, including explicit clears)
-			if (entry.type === "session_info") {
-				const infoEntry = entry as SessionInfoEntry;
-				name = infoEntry.name?.trim() || undefined;
-			}
-
-			if (entry.type !== "message") continue;
-			messageCount++;
-
-			const message = (entry as SessionMessageEntry).message;
-			if (!isMessageWithContent(message)) continue;
-			if (message.role !== "user" && message.role !== "assistant") continue;
-
-			const textContent = extractTextContent(message);
-			if (!textContent) continue;
-
-			allMessages.push(textContent);
-			if (!firstMessage && message.role === "user") {
-				firstMessage = textContent;
-			}
-		}
-
-		const cwd = typeof (header as SessionHeader).cwd === "string" ? (header as SessionHeader).cwd : "";
-		const parentSessionPath = (header as SessionHeader).parentSession;
-
-		const modified = getSessionModifiedDate(entries, header as SessionHeader, stats.mtime);
-
-		return {
-			path: filePath,
-			id: (header as SessionHeader).id,
-			cwd,
-			name,
-			parentSessionPath,
-			created: new Date((header as SessionHeader).timestamp),
-			modified,
-			messageCount,
-			firstMessage: firstMessage || "(no messages)",
-			allMessagesText: allMessages.join(" "),
-		};
+export async function findMostRecentSessionAsync(sessionDir: string): Promise<string | null> {
+	try {
+		const names = await readdir(sessionDir);
+		const candidates = await Promise.all(
+			names
+				.filter((f) => f.endsWith(".jsonl"))
+				.map(async (f) => {
+					const path = join(sessionDir, f);
+					const ok = await isValidSessionFileAsync(path);
+					if (!ok) return null;
+					const st = await stat(path);
+					return { path, mtime: st.mtime };
+				}),
+		);
+		const files = candidates.filter((c): c is NonNullable<(typeof candidates)[number]> => c !== null);
+		files.sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
+		return files[0]?.path ?? null;
 	} catch {
 		return null;
 	}
 }
 
-export type SessionListProgress = (loaded: number, total: number) => void;
+/** Default on-disk JSONL session backend (fs.promises). */
+export class JsonlFileSessionStore implements SessionStore {
+	async exists(key: SessionKey): Promise<boolean> {
+		try {
+			await stat(key);
+			return true;
+		} catch {
+			return false;
+		}
+	}
 
-async function listSessionsFromDir(
-	dir: string,
-	onProgress?: SessionListProgress,
-	progressOffset = 0,
-	progressTotal?: number,
-): Promise<SessionInfo[]> {
-	const sessions: SessionInfo[] = [];
-	if (!existsSync(dir)) {
+	async read(key: SessionKey): Promise<FileEntry[]> {
+		try {
+			const content = await readFile(key, "utf8");
+			return normalizeLoadedFileEntries(parseSessionEntries(content));
+		} catch {
+			return [];
+		}
+	}
+
+	async write(key: SessionKey, entries: FileEntry[]): Promise<void> {
+		const body = `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`;
+		await writeFile(key, body, "utf8");
+	}
+
+	async append(key: SessionKey, entries: FileEntry[]): Promise<void> {
+		let chunk = "";
+		for (const e of entries) {
+			chunk += `${JSON.stringify(e)}\n`;
+		}
+		await appendFile(key, chunk, "utf8");
+	}
+
+	async allocateNewKey(scope: SessionListScope, sessionId: string, isoTimestamp: string): Promise<SessionKey> {
+		await mkdir(scope.sessionDir, { recursive: true });
+		const fileTimestamp = isoTimestamp.replace(/[:.]/g, "-");
+		return join(scope.sessionDir, `${fileTimestamp}_${sessionId}.jsonl`);
+	}
+
+	async list(scope: SessionListScope, onProgress?: SessionListProgress): Promise<SessionInfo[]> {
+		const sessions: SessionInfo[] = [];
+		if (!existsSync(scope.sessionDir)) return sessions;
+		try {
+			const dirEntries = await readdir(scope.sessionDir);
+			const files = dirEntries.filter((f) => f.endsWith(".jsonl")).map((f) => join(scope.sessionDir, f));
+			const total = files.length;
+			let loaded = 0;
+			for (const file of files) {
+				let info: SessionInfo | null = null;
+				try {
+					const content = await readFile(file, "utf8");
+					const entries = normalizeLoadedFileEntries(parseSessionEntries(content));
+					const st = await stat(file);
+					info = buildSessionInfoFromEntries(file, entries, st.mtime);
+				} catch {
+					// skip
+				}
+				loaded++;
+				onProgress?.(loaded, total);
+				if (info) sessions.push(info);
+			}
+		} catch {
+			// ignore
+		}
 		return sessions;
 	}
 
-	try {
-		const dirEntries = await readdir(dir);
-		const files = dirEntries.filter((f) => f.endsWith(".jsonl")).map((f) => join(dir, f));
-		const total = progressTotal ?? files.length;
-
-		let loaded = 0;
-		const results = await Promise.all(
-			files.map(async (file) => {
-				const info = await buildSessionInfo(file);
-				loaded++;
-				onProgress?.(progressOffset + loaded, total);
-				return info;
-			}),
-		);
-		for (const info of results) {
-			if (info) {
-				sessions.push(info);
+	async listAll(onProgress?: SessionListProgress): Promise<SessionInfo[]> {
+		const sessionsDir = getSessionsDir();
+		const sessions: SessionInfo[] = [];
+		try {
+			if (!existsSync(sessionsDir)) return sessions;
+			const top = await readdir(sessionsDir, { withFileTypes: true });
+			const dirs = top.filter((e) => e.isDirectory()).map((e) => join(sessionsDir, e.name));
+			let totalFiles = 0;
+			const dirFiles: string[][] = [];
+			for (const dir of dirs) {
+				try {
+					const files = (await readdir(dir)).filter((f) => f.endsWith(".jsonl"));
+					dirFiles.push(files.map((f) => join(dir, f)));
+					totalFiles += files.length;
+				} catch {
+					dirFiles.push([]);
+				}
 			}
+			const flat = dirFiles.flat();
+			let loaded = 0;
+			for (const file of flat) {
+				let info: SessionInfo | null = null;
+				try {
+					const content = await readFile(file, "utf8");
+					const entries = normalizeLoadedFileEntries(parseSessionEntries(content));
+					const st = await stat(file);
+					info = buildSessionInfoFromEntries(file, entries, st.mtime);
+				} catch {
+					// skip
+				}
+				loaded++;
+				onProgress?.(loaded, totalFiles);
+				if (info) sessions.push(info);
+			}
+		} catch {
+			return [];
 		}
-	} catch {
-		// Return empty list on error
+		return sessions;
 	}
+}
 
-	return sessions;
+/**
+ * True when the store uses absolute filesystem paths to `.jsonl` files as {@link SessionKey}.
+ * For other stores, keys are opaque and must not be passed through `path.resolve`.
+ */
+export function sessionStoreUsesJsonlFiles(store: SessionStore): boolean {
+	return store instanceof JsonlFileSessionStore;
+}
+
+function normalizeSessionKey(store: SessionStore, keyOrPath: string): SessionKey {
+	return sessionStoreUsesJsonlFiles(store) ? resolve(keyOrPath) : keyOrPath;
 }
 
 /**
@@ -665,61 +766,63 @@ export class SessionManager {
 	private sessionDir: string;
 	private cwd: string;
 	private persist: boolean;
+	private readonly store: SessionStore | undefined;
 	private flushed: boolean = false;
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
 	private labelsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
 
-	private constructor(cwd: string, sessionDir: string, sessionFile: string | undefined, persist: boolean) {
+	private constructor(cwd: string, sessionDir: string, persist: boolean, store: SessionStore | undefined) {
 		this.cwd = cwd;
 		this.sessionDir = sessionDir;
 		this.persist = persist;
-		if (persist && sessionDir && !existsSync(sessionDir)) {
-			mkdirSync(sessionDir, { recursive: true });
+		this.store = store;
+	}
+
+	/** Load state for an existing or new key (used after async read). */
+	private async _hydrateFromLoadedKey(key: SessionKey, loaded: FileEntry[]): Promise<void> {
+		this.sessionFile = key;
+		if (loaded.length === 0) {
+			const explicitPath = key;
+			await this.newSession();
+			this.sessionFile = explicitPath;
+			await this._rewriteFile();
+			this.flushed = true;
+			return;
 		}
 
-		if (sessionFile) {
-			this.setSessionFile(sessionFile);
-		} else {
-			this.newSession();
+		this.fileEntries = loaded;
+		const header = this.fileEntries.find((e) => e.type === "session") as SessionHeader | undefined;
+		this.sessionId = header?.id ?? randomUUID();
+
+		if (migrateToCurrentVersion(this.fileEntries)) {
+			await this._rewriteFile();
 		}
+
+		this._buildIndex();
+		this.flushed = true;
 	}
 
 	/** Switch to a different session file (used for resume and branching) */
-	setSessionFile(sessionFile: string): void {
-		this.sessionFile = resolve(sessionFile);
-		if (existsSync(this.sessionFile)) {
-			this.fileEntries = loadEntriesFromFile(this.sessionFile);
-
-			// If file was empty or corrupted (no valid header), truncate and start fresh
-			// to avoid appending messages without a session header (which breaks the session)
-			if (this.fileEntries.length === 0) {
-				const explicitPath = this.sessionFile;
-				this.newSession();
-				this.sessionFile = explicitPath;
-				this._rewriteFile();
-				this.flushed = true;
-				return;
-			}
-
-			const header = this.fileEntries.find((e) => e.type === "session") as SessionHeader | undefined;
-			this.sessionId = header?.id ?? randomUUID();
-
-			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
-			}
-
-			this._buildIndex();
-			this.flushed = true;
+	async setSessionFile(sessionFile: string): Promise<void> {
+		const key = this.store ? normalizeSessionKey(this.store, sessionFile) : sessionFile;
+		this.sessionFile = key;
+		if (!this.persist || !this.store) {
+			return;
+		}
+		const fileExists = await this.store.exists(key);
+		if (fileExists) {
+			const loaded = await this.store.read(key);
+			await this._hydrateFromLoadedKey(key, loaded);
 		} else {
-			const explicitPath = this.sessionFile;
-			this.newSession();
-			this.sessionFile = explicitPath; // preserve explicit path from --session flag
+			const explicitPath = key;
+			await this.newSession();
+			this.sessionFile = explicitPath;
 		}
 	}
 
-	newSession(options?: NewSessionOptions): string | undefined {
+	async newSession(options?: NewSessionOptions): Promise<string | undefined> {
 		this.sessionId = options?.id ?? randomUUID();
 		const timestamp = new Date().toISOString();
 		const header: SessionHeader = {
@@ -736,9 +839,14 @@ export class SessionManager {
 		this.leafId = null;
 		this.flushed = false;
 
-		if (this.persist) {
-			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+		if (this.persist && this.store) {
+			this.sessionFile = await this.store.allocateNewKey(
+				{ cwd: this.cwd, sessionDir: this.getSessionDir() },
+				this.sessionId,
+				timestamp,
+			);
+		} else {
+			this.sessionFile = undefined;
 		}
 		return this.sessionFile;
 	}
@@ -761,10 +869,9 @@ export class SessionManager {
 		}
 	}
 
-	private _rewriteFile(): void {
-		if (!this.persist || !this.sessionFile) return;
-		const content = `${this.fileEntries.map((e) => JSON.stringify(e)).join("\n")}\n`;
-		writeFileSync(this.sessionFile, content);
+	private async _rewriteFile(): Promise<void> {
+		if (!this.persist || !this.sessionFile || !this.store) return;
+		await this.store.write(this.sessionFile, this.fileEntries);
 	}
 
 	isPersisted(): boolean {
@@ -787,31 +894,28 @@ export class SessionManager {
 		return this.sessionFile;
 	}
 
-	_persist(entry: SessionEntry): void {
-		if (!this.persist || !this.sessionFile) return;
+	private async _persist(entry: SessionEntry): Promise<void> {
+		if (!this.persist || !this.sessionFile || !this.store) return;
 
 		const hasAssistant = this.fileEntries.some((e) => e.type === "message" && e.message.role === "assistant");
 		if (!hasAssistant) {
-			// Mark as not flushed so when assistant arrives, all entries get written
 			this.flushed = false;
 			return;
 		}
 
 		if (!this.flushed) {
-			for (const e of this.fileEntries) {
-				appendFileSync(this.sessionFile, `${JSON.stringify(e)}\n`);
-			}
+			await this.store.append(this.sessionFile, this.fileEntries);
 			this.flushed = true;
 		} else {
-			appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
+			await this.store.append(this.sessionFile, [entry]);
 		}
 	}
 
-	private _appendEntry(entry: SessionEntry): void {
+	private async _appendEntry(entry: SessionEntry): Promise<void> {
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
-		this._persist(entry);
+		await this._persist(entry);
 	}
 
 	/** Append a message as child of current leaf, then advance leaf. Returns entry id.
@@ -820,7 +924,7 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {
+	async appendMessage(message: Message | CustomMessage | BashExecutionMessage): Promise<string> {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -828,12 +932,12 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			message,
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
 	/** Append a thinking level change as child of current leaf, then advance leaf. Returns entry id. */
-	appendThinkingLevelChange(thinkingLevel: string): string {
+	async appendThinkingLevelChange(thinkingLevel: string): Promise<string> {
 		const entry: ThinkingLevelChangeEntry = {
 			type: "thinking_level_change",
 			id: generateId(this.byId),
@@ -841,12 +945,12 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			thinkingLevel,
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
 	/** Append a model change as child of current leaf, then advance leaf. Returns entry id. */
-	appendModelChange(provider: string, modelId: string): string {
+	async appendModelChange(provider: string, modelId: string): Promise<string> {
 		const entry: ModelChangeEntry = {
 			type: "model_change",
 			id: generateId(this.byId),
@@ -855,18 +959,18 @@ export class SessionManager {
 			provider,
 			modelId,
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
 	/** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
-	appendCompaction<T = unknown>(
+	async appendCompaction<T = unknown>(
 		summary: string,
 		firstKeptEntryId: string,
 		tokensBefore: number,
 		details?: T,
 		fromHook?: boolean,
-	): string {
+	): Promise<string> {
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
 			id: generateId(this.byId),
@@ -878,12 +982,12 @@ export class SessionManager {
 			details,
 			fromHook,
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
 	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
-	appendCustomEntry(customType: string, data?: unknown): string {
+	async appendCustomEntry(customType: string, data?: unknown): Promise<string> {
 		const entry: CustomEntry = {
 			type: "custom",
 			customType,
@@ -892,12 +996,12 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
 	/** Append a session info entry (e.g., display name). Returns entry id. */
-	appendSessionInfo(name: string): string {
+	async appendSessionInfo(name: string): Promise<string> {
 		const entry: SessionInfoEntry = {
 			type: "session_info",
 			id: generateId(this.byId),
@@ -905,7 +1009,7 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			name: name.trim(),
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
@@ -931,12 +1035,12 @@ export class SessionManager {
 	 * @param details Optional extension-specific metadata (not sent to LLM)
 	 * @returns Entry id
 	 */
-	appendCustomMessageEntry<T = unknown>(
+	async appendCustomMessageEntry<T = unknown>(
 		customType: string,
 		content: string | (TextContent | ImageContent)[],
 		display: boolean,
 		details?: T,
-	): string {
+	): Promise<string> {
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
 			customType,
@@ -947,7 +1051,7 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
@@ -992,7 +1096,7 @@ export class SessionManager {
 	 * Labels are user-defined markers for bookmarking/navigation.
 	 * Pass undefined or empty string to clear the label.
 	 */
-	appendLabelChange(targetId: string, label: string | undefined): string {
+	async appendLabelChange(targetId: string, label: string | undefined): Promise<string> {
 		if (!this.byId.has(targetId)) {
 			throw new Error(`Entry ${targetId} not found`);
 		}
@@ -1004,7 +1108,7 @@ export class SessionManager {
 			targetId,
 			label,
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		if (label) {
 			this.labelsById.set(targetId, label);
 		} else {
@@ -1129,7 +1233,12 @@ export class SessionManager {
 	 * Same as branch(), but also appends a branch_summary entry that captures
 	 * context from the abandoned conversation path.
 	 */
-	branchWithSummary(branchFromId: string | null, summary: string, details?: unknown, fromHook?: boolean): string {
+	async branchWithSummary(
+		branchFromId: string | null,
+		summary: string,
+		details?: unknown,
+		fromHook?: boolean,
+	): Promise<string> {
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
@@ -1144,7 +1253,7 @@ export class SessionManager {
 			details,
 			fromHook,
 		};
-		this._appendEntry(entry);
+		await this._appendEntry(entry);
 		return entry.id;
 	}
 
@@ -1153,20 +1262,17 @@ export class SessionManager {
 	 * Useful for extracting a single conversation path from a branched session.
 	 * Returns the new session file path, or undefined if not persisting.
 	 */
-	createBranchedSession(leafId: string): string | undefined {
+	async createBranchedSession(leafId: string): Promise<string | undefined> {
 		const previousSessionFile = this.sessionFile;
 		const path = this.getBranch(leafId);
 		if (path.length === 0) {
 			throw new Error(`Entry ${leafId} not found`);
 		}
 
-		// Filter out LabelEntry from path - we'll recreate them from the resolved map
 		const pathWithoutLabels = path.filter((e) => e.type !== "label");
 
 		const newSessionId = randomUUID();
 		const timestamp = new Date().toISOString();
-		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-		const newSessionFile = join(this.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
 
 		const header: SessionHeader = {
 			type: "session",
@@ -1177,7 +1283,6 @@ export class SessionManager {
 			parentSession: this.persist ? previousSessionFile : undefined,
 		};
 
-		// Collect labels for entries in the path
 		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
 		const labelsToWrite: Array<{ targetId: string; label: string }> = [];
 		for (const [targetId, label] of this.labelsById) {
@@ -1186,8 +1291,13 @@ export class SessionManager {
 			}
 		}
 
-		if (this.persist) {
-			// Build label entries
+		if (this.persist && this.store) {
+			const newSessionFile = await this.store.allocateNewKey(
+				{ cwd: this.cwd, sessionDir: this.getSessionDir() },
+				newSessionId,
+				timestamp,
+			);
+
 			const lastEntryId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
 			let parentId = lastEntryId;
 			const labelEntries: LabelEntry[] = [];
@@ -1210,14 +1320,9 @@ export class SessionManager {
 			this.sessionFile = newSessionFile;
 			this._buildIndex();
 
-			// Only write the file now if it contains an assistant message.
-			// Otherwise defer to _persist(), which creates the file on the
-			// first assistant response, matching the newSession() contract
-			// and avoiding the duplicate-header bug when _persist()'s
-			// no-assistant guard later resets flushed to false.
 			const hasAssistant = this.fileEntries.some((e) => e.type === "message" && e.message.role === "assistant");
 			if (hasAssistant) {
-				this._rewriteFile();
+				await this._rewriteFile();
 				this.flushed = true;
 			} else {
 				this.flushed = false;
@@ -1226,7 +1331,6 @@ export class SessionManager {
 			return newSessionFile;
 		}
 
-		// In-memory mode: replace current session with the path + labels
 		const labelEntries: LabelEntry[] = [];
 		let parentId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
 		for (const { targetId, label } of labelsToWrite) {
@@ -1251,55 +1355,92 @@ export class SessionManager {
 	 * Create a new session.
 	 * @param cwd Working directory (stored in session header)
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
+	 * @param store Optional persistence backend (default: JSONL files).
 	 */
-	static create(cwd: string, sessionDir?: string): SessionManager {
-		const dir = sessionDir ?? getDefaultSessionDir(cwd);
-		return new SessionManager(cwd, dir, undefined, true);
+	static async create(cwd: string, sessionDir?: string, store?: SessionStore): Promise<SessionManager> {
+		const s: SessionStore = store ?? new JsonlFileSessionStore();
+		const dir = sessionDir ?? (sessionStoreUsesJsonlFiles(s) ? await ensureDefaultSessionDir(cwd) : "");
+		if (sessionStoreUsesJsonlFiles(s)) {
+			await mkdir(dir, { recursive: true });
+		}
+		const m = new SessionManager(cwd, dir, true, s);
+		await m.newSession();
+		return m;
 	}
 
 	/**
-	 * Open a specific session file.
-	 * @param path Path to session file
-	 * @param sessionDir Optional session directory for /new or /branch. If omitted, derives from file's parent.
+	 * Open an existing session by storage key.
+	 * @param path Absolute or relative path when using {@link JsonlFileSessionStore}; otherwise the opaque key for `store.read`.
+	 * @param sessionDir Optional scope for new sessions / listing (file store: defaults to parent of the file). Custom stores: pass explicitly when you use a non-empty `sessionDir` in {@link SessionStore.allocateNewKey} / {@link SessionStore.list}.
+	 * @param store Optional persistence backend (default: JSONL files).
 	 */
-	static open(path: string, sessionDir?: string): SessionManager {
-		// Extract cwd from session header if possible, otherwise use process.cwd()
-		const entries = loadEntriesFromFile(path);
-		const header = entries.find((e) => e.type === "session") as SessionHeader | undefined;
+	static async open(path: string, sessionDir?: string, store?: SessionStore): Promise<SessionManager> {
+		const s: SessionStore = store ?? new JsonlFileSessionStore();
+		const key = normalizeSessionKey(s, path);
+		const loaded = await s.read(key);
+		const header = loaded.find((e) => e.type === "session") as SessionHeader | undefined;
 		const cwd = header?.cwd ?? process.cwd();
-		// If no sessionDir provided, derive from file's parent directory
-		const dir = sessionDir ?? resolve(path, "..");
-		return new SessionManager(cwd, dir, path, true);
+		let dir: string;
+		if (sessionStoreUsesJsonlFiles(s)) {
+			dir = sessionDir ?? dirname(key);
+			await mkdir(dir, { recursive: true });
+		} else {
+			dir = sessionDir ?? "";
+		}
+		const m = new SessionManager(cwd, dir, true, s);
+		await m._hydrateFromLoadedKey(key, loaded);
+		return m;
 	}
 
 	/**
 	 * Continue the most recent session, or create new if none.
 	 * @param cwd Working directory
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
+	 * @param store Optional persistence backend (default: JSONL files).
 	 */
-	static continueRecent(cwd: string, sessionDir?: string): SessionManager {
-		const dir = sessionDir ?? getDefaultSessionDir(cwd);
-		const mostRecent = findMostRecentSession(dir);
-		if (mostRecent) {
-			return new SessionManager(cwd, dir, mostRecent, true);
+	static async continueRecent(cwd: string, sessionDir?: string, store?: SessionStore): Promise<SessionManager> {
+		const s: SessionStore = store ?? new JsonlFileSessionStore();
+		const dir = sessionDir ?? (sessionStoreUsesJsonlFiles(s) ? await ensureDefaultSessionDir(cwd) : "");
+
+		if (sessionStoreUsesJsonlFiles(s)) {
+			const mostRecent = await findMostRecentSessionAsync(dir);
+			if (mostRecent) {
+				return await SessionManager.open(mostRecent, dir, s);
+			}
+		} else {
+			const sessions = await s.list({ cwd, sessionDir: dir }, undefined);
+			if (sessions.length > 0) {
+				sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+				return await SessionManager.open(sessions[0]!.path, dir, s);
+			}
 		}
-		return new SessionManager(cwd, dir, undefined, true);
+
+		return await SessionManager.create(cwd, dir, s);
 	}
 
-	/** Create an in-memory session (no file persistence) */
-	static inMemory(cwd: string = process.cwd()): SessionManager {
-		return new SessionManager(cwd, "", undefined, false);
+	/** Create an in-memory session (no file persistence). */
+	static async inMemory(cwd: string = process.cwd()): Promise<SessionManager> {
+		const m = new SessionManager(cwd, "", false, undefined);
+		await m.newSession();
+		return m;
 	}
 
 	/**
 	 * Fork a session from another project directory into the current project.
-	 * Creates a new session in the target cwd with the full history from the source session.
 	 * @param sourcePath Path to the source session file
 	 * @param targetCwd Target working directory (where the new session will be stored)
 	 * @param sessionDir Optional session directory. If omitted, uses default for targetCwd.
+	 * @param store Optional persistence backend (default: JSONL files).
 	 */
-	static forkFrom(sourcePath: string, targetCwd: string, sessionDir?: string): SessionManager {
-		const sourceEntries = loadEntriesFromFile(sourcePath);
+	static async forkFrom(
+		sourcePath: string,
+		targetCwd: string,
+		sessionDir?: string,
+		store?: SessionStore,
+	): Promise<SessionManager> {
+		const s: SessionStore = store ?? new JsonlFileSessionStore();
+		const sourceKey = normalizeSessionKey(s, sourcePath);
+		const sourceEntries = await s.read(sourceKey);
 		if (sourceEntries.length === 0) {
 			throw new Error(`Cannot fork: source session file is empty or invalid: ${sourcePath}`);
 		}
@@ -1309,36 +1450,33 @@ export class SessionManager {
 			throw new Error(`Cannot fork: source session has no header: ${sourcePath}`);
 		}
 
-		const dir = sessionDir ?? getDefaultSessionDir(targetCwd);
-		if (!existsSync(dir)) {
-			mkdirSync(dir, { recursive: true });
+		const dir = sessionDir ?? (sessionStoreUsesJsonlFiles(s) ? await ensureDefaultSessionDir(targetCwd) : "");
+		if (sessionStoreUsesJsonlFiles(s)) {
+			await mkdir(dir, { recursive: true });
 		}
 
-		// Create new session file with new ID but forked content
 		const newSessionId = randomUUID();
 		const timestamp = new Date().toISOString();
-		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-		const newSessionFile = join(dir, `${fileTimestamp}_${newSessionId}.jsonl`);
+		const newKey = await s.allocateNewKey({ cwd: targetCwd, sessionDir: dir }, newSessionId, timestamp);
 
-		// Write new header pointing to source as parent, with updated cwd
 		const newHeader: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
 			id: newSessionId,
 			timestamp,
 			cwd: targetCwd,
-			parentSession: sourcePath,
+			parentSession: sourceKey,
 		};
-		appendFileSync(newSessionFile, `${JSON.stringify(newHeader)}\n`);
+		const body = sourceEntries.filter((e) => e.type !== "session");
+		await s.write(newKey, [newHeader, ...body]);
 
-		// Copy all non-header entries from source
-		for (const entry of sourceEntries) {
-			if (entry.type !== "session") {
-				appendFileSync(newSessionFile, `${JSON.stringify(entry)}\n`);
-			}
-		}
-
-		return new SessionManager(targetCwd, dir, newSessionFile, true);
+		const m = new SessionManager(targetCwd, dir, true, s);
+		m.sessionFile = newKey;
+		m.fileEntries = [newHeader, ...body];
+		m.sessionId = newSessionId;
+		m._buildIndex();
+		m.flushed = true;
+		return m;
 	}
 
 	/**
@@ -1346,10 +1484,17 @@ export class SessionManager {
 	 * @param cwd Working directory (used to compute default session directory)
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 * @param onProgress Optional callback for progress updates (loaded, total)
+	 * @param store Optional persistence backend (default: JSONL files).
 	 */
-	static async list(cwd: string, sessionDir?: string, onProgress?: SessionListProgress): Promise<SessionInfo[]> {
-		const dir = sessionDir ?? getDefaultSessionDir(cwd);
-		const sessions = await listSessionsFromDir(dir, onProgress);
+	static async list(
+		cwd: string,
+		sessionDir?: string,
+		onProgress?: SessionListProgress,
+		store?: SessionStore,
+	): Promise<SessionInfo[]> {
+		const s: SessionStore = store ?? new JsonlFileSessionStore();
+		const dir = sessionDir ?? (sessionStoreUsesJsonlFiles(s) ? await ensureDefaultSessionDir(cwd) : "");
+		const sessions = await s.list({ cwd, sessionDir: dir }, onProgress);
 		sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 		return sessions;
 	}
@@ -1357,54 +1502,12 @@ export class SessionManager {
 	/**
 	 * List all sessions across all project directories.
 	 * @param onProgress Optional callback for progress updates (loaded, total)
+	 * @param store Optional persistence backend (default: JSONL files).
 	 */
-	static async listAll(onProgress?: SessionListProgress): Promise<SessionInfo[]> {
-		const sessionsDir = getSessionsDir();
-
-		try {
-			if (!existsSync(sessionsDir)) {
-				return [];
-			}
-			const entries = await readdir(sessionsDir, { withFileTypes: true });
-			const dirs = entries.filter((e) => e.isDirectory()).map((e) => join(sessionsDir, e.name));
-
-			// Count total files first for accurate progress
-			let totalFiles = 0;
-			const dirFiles: string[][] = [];
-			for (const dir of dirs) {
-				try {
-					const files = (await readdir(dir)).filter((f) => f.endsWith(".jsonl"));
-					dirFiles.push(files.map((f) => join(dir, f)));
-					totalFiles += files.length;
-				} catch {
-					dirFiles.push([]);
-				}
-			}
-
-			// Process all files with progress tracking
-			let loaded = 0;
-			const sessions: SessionInfo[] = [];
-			const allFiles = dirFiles.flat();
-
-			const results = await Promise.all(
-				allFiles.map(async (file) => {
-					const info = await buildSessionInfo(file);
-					loaded++;
-					onProgress?.(loaded, totalFiles);
-					return info;
-				}),
-			);
-
-			for (const info of results) {
-				if (info) {
-					sessions.push(info);
-				}
-			}
-
-			sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
-			return sessions;
-		} catch {
-			return [];
-		}
+	static async listAll(onProgress?: SessionListProgress, store?: SessionStore): Promise<SessionInfo[]> {
+		const s: SessionStore = store ?? new JsonlFileSessionStore();
+		const sessions = await s.listAll(onProgress);
+		sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+		return sessions;
 	}
 }

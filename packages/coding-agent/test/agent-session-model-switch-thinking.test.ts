@@ -11,7 +11,7 @@ import { createTestResourceLoader } from "./utilities.js";
 const reasoningModel = getModel("anthropic", "claude-sonnet-4-5")!;
 const nonReasoningModel = getModel("anthropic", "claude-3-5-haiku-latest")!;
 
-function createSession({
+async function createSession({
 	thinkingLevel = "high",
 	defaultThinkingLevel = thinkingLevel,
 	scopedModels,
@@ -21,7 +21,7 @@ function createSession({
 	scopedModels?: Array<{ model: typeof reasoningModel; thinkingLevel?: ThinkingLevel }>;
 } = {}) {
 	const settingsManager = SettingsManager.inMemory({ defaultThinkingLevel });
-	const sessionManager = SessionManager.inMemory();
+	const sessionManager = await SessionManager.inMemory();
 	const authStorage = AuthStorage.inMemory();
 	authStorage.setRuntimeApiKey("anthropic", "test-key");
 	const session = new AgentSession({
@@ -47,7 +47,7 @@ function createSession({
 
 describe("AgentSession model switching", () => {
 	it("preserves the saved thinking preference through non-reasoning models", async () => {
-		const { session, sessionManager, settingsManager } = createSession({
+		const { session, sessionManager, settingsManager } = await createSession({
 			scopedModels: [{ model: reasoningModel }, { model: nonReasoningModel }],
 		});
 

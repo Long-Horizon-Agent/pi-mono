@@ -7,7 +7,7 @@ import type { SessionHeader } from "../src/core/session-manager.js";
 import { SessionManager } from "../src/core/session-manager.js";
 import { initTheme } from "../src/modes/interactive/theme/theme.js";
 
-function createSessionFile(path: string): void {
+async function createSessionFile(path: string): Promise<void> {
 	const header: SessionHeader = {
 		type: "session",
 		id: "test-session",
@@ -19,8 +19,8 @@ function createSessionFile(path: string): void {
 
 	// SessionManager only persists once it has seen at least one assistant message.
 	// Add a minimal assistant entry so subsequent appends are persisted.
-	const mgr = SessionManager.open(path);
-	mgr.appendMessage({
+	const mgr = await SessionManager.open(path);
+	await mgr.appendMessage({
 		role: "assistant",
 		content: [{ type: "text", text: "hi" }],
 		api: "openai-completions",
@@ -48,15 +48,15 @@ describe("SessionInfo.modified", () => {
 
 	it("uses last user/assistant message timestamp instead of file mtime", async () => {
 		const filePath = join(tmpdir(), `pi-session-${Date.now()}-modified.jsonl`);
-		createSessionFile(filePath);
+		await createSessionFile(filePath);
 
 		const before = await stat(filePath);
 		// Ensure the file mtime can differ from our message timestamp even on coarse filesystems.
 		await new Promise((r) => setTimeout(r, 10));
 
-		const mgr = SessionManager.open(filePath);
+		const mgr = await SessionManager.open(filePath);
 		const msgTime = Date.now();
-		mgr.appendMessage({
+		await mgr.appendMessage({
 			role: "assistant",
 			content: [{ type: "text", text: "later" }],
 			api: "openai-completions",

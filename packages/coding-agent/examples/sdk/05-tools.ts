@@ -27,14 +27,14 @@ import {
 // Read-only mode (no edit/write) - uses process.cwd()
 await createAgentSession({
 	tools: readOnlyTools,
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 console.log("Read-only session created");
 
 // Custom tool selection - uses process.cwd()
 await createAgentSession({
 	tools: [readTool, bashTool, grepTool],
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 console.log("Custom tools session created");
 
@@ -43,7 +43,7 @@ const customCwd = "/path/to/project";
 await createAgentSession({
 	cwd: customCwd,
 	tools: createCodingTools(customCwd), // Tools resolve paths relative to customCwd
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 console.log("Custom cwd session created");
 
@@ -51,6 +51,6 @@ console.log("Custom cwd session created");
 await createAgentSession({
 	cwd: customCwd,
 	tools: [createReadTool(customCwd), createBashTool(customCwd), createGrepTool(customCwd)],
-	sessionManager: SessionManager.inMemory(),
+	sessionManager: await SessionManager.inMemory(),
 });
 console.log("Specific tools with custom cwd session created");

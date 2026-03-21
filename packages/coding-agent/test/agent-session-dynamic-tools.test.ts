@@ -27,7 +27,7 @@ describe("AgentSession dynamic tool registration", () => {
 
 	it("refreshes tool registry when tools are registered after initialization", async () => {
 		const settingsManager = SettingsManager.create(tempDir, agentDir);
-		const sessionManager = SessionManager.inMemory();
+		const sessionManager = await SessionManager.inMemory();
 
 		const resourceLoader = new DefaultResourceLoader({
 			cwd: tempDir,
@@ -77,7 +77,7 @@ describe("AgentSession dynamic tool registration", () => {
 
 	it("keeps custom tools active but omits them from available tools when promptSnippet is not provided", async () => {
 		const settingsManager = SettingsManager.create(tempDir, agentDir);
-		const sessionManager = SessionManager.inMemory();
+		const sessionManager = await SessionManager.inMemory();
 
 		const resourceLoader = new DefaultResourceLoader({
 			cwd: tempDir,

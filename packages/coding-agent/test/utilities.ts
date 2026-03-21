@@ -194,7 +194,7 @@ export function createTestResourceLoader(): ResourceLoader {
  * Create an AgentSession for testing with proper setup and cleanup.
  * Use this for e2e tests that need real LLM calls.
  */
-export function createTestSession(options: TestSessionOptions = {}): TestSessionContext {
+export async function createTestSession(options: TestSessionOptions = {}): Promise<TestSessionContext> {
 	const tempDir = join(tmpdir(), `pi-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(tempDir, { recursive: true });
 
@@ -208,7 +208,7 @@ export function createTestSession(options: TestSessionOptions = {}): TestSession
 		},
 	});
 
-	const sessionManager = options.inMemory ? SessionManager.inMemory() : SessionManager.create(tempDir);
+	const sessionManager = options.inMemory ? await SessionManager.inMemory() : await SessionManager.create(tempDir);
 	const settingsManager = SettingsManager.create(tempDir, tempDir);
 
 	if (options.settingsOverrides) {
@@ -251,12 +251,12 @@ export function createTestSession(options: TestSessionOptions = {}): TestSession
  * u4 -> a4              (another root)
  * ```
  */
-export function buildTestTree(
+export async function buildTestTree(
 	session: SessionManager,
 	structure: {
 		messages: Array<{ role: "user" | "assistant"; text: string; branchFrom?: string }>;
 	},
-): Map<string, string> {
+): Promise<Map<string, string>> {
 	const ids = new Map<string, string>();
 
 	for (const msg of structure.messages) {
@@ -269,7 +269,9 @@ export function buildTestTree(
 		}
 
 		const id =
-			msg.role === "user" ? session.appendMessage(userMsg(msg.text)) : session.appendMessage(assistantMsg(msg.text));
+			msg.role === "user"
+				? await session.appendMessage(userMsg(msg.text))
+				: await session.appendMessage(assistantMsg(msg.text));
 
 		ids.set(msg.text, id);
 	}

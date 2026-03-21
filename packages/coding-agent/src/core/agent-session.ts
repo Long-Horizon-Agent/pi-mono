@@ -456,7 +456,7 @@ export class AgentSession {
 			// Check if this is a custom message from extensions
 			if (event.message.role === "custom") {
 				// Persist as CustomMessageEntry
-				this.sessionManager.appendCustomMessageEntry(
+				await this.sessionManager.appendCustomMessageEntry(
 					event.message.customType,
 					event.message.content,
 					event.message.display,
@@ -468,7 +468,7 @@ export class AgentSession {
 				event.message.role === "toolResult"
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
-				this.sessionManager.appendMessage(event.message);
+				await this.sessionManager.appendMessage(event.message);
 			}
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
@@ -916,7 +916,7 @@ export class AgentSession {
 		}
 
 		// Flush any pending bash messages before the new prompt
-		this._flushPendingBashMessages();
+		await this._flushPendingBashMessages();
 
 		// Validate model
 		if (!this.model) {
@@ -1191,7 +1191,7 @@ export class AgentSession {
 			await this.agent.prompt(appMessage);
 		} else {
 			this.agent.appendMessage(appMessage);
-			this.sessionManager.appendCustomMessageEntry(
+			await this.sessionManager.appendCustomMessageEntry(
 				message.customType,
 				message.content,
 				message.display,
@@ -1313,13 +1313,13 @@ export class AgentSession {
 		this._disconnectFromAgent();
 		await this.abort();
 		this.agent.reset();
-		this.sessionManager.newSession({ parentSession: options?.parentSession });
+		await this.sessionManager.newSession({ parentSession: options?.parentSession });
 		this.agent.sessionId = this.sessionManager.getSessionId();
 		this._steeringMessages = [];
 		this._followUpMessages = [];
 		this._pendingNextTurnMessages = [];
 
-		this.sessionManager.appendThinkingLevelChange(this.thinkingLevel);
+		await this.sessionManager.appendThinkingLevelChange(this.thinkingLevel);
 
 		// Run setup callback if provided (e.g., to append initial messages)
 		if (options?.setup) {
@@ -1377,11 +1377,11 @@ export class AgentSession {
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch();
 		this.agent.setModel(model);
-		this.sessionManager.appendModelChange(model.provider, model.id);
+		await this.sessionManager.appendModelChange(model.provider, model.id);
 		this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
 
 		// Re-clamp thinking level for new model's capabilities
-		this.setThinkingLevel(thinkingLevel);
+		await this.setThinkingLevel(thinkingLevel);
 
 		await this._emitModelSelect(model, previousModel, "set");
 	}
@@ -1436,14 +1436,14 @@ export class AgentSession {
 
 		// Apply model
 		this.agent.setModel(next.model);
-		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
+		await this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
 
 		// Apply thinking level.
 		// - Explicit scoped model thinking level overrides current session level
 		// - Undefined scoped model thinking level inherits the current session preference
 		// setThinkingLevel clamps to model capabilities.
-		this.setThinkingLevel(thinkingLevel);
+		await this.setThinkingLevel(thinkingLevel);
 
 		await this._emitModelSelect(next.model, currentModel, "cycle");
 
@@ -1469,11 +1469,11 @@ export class AgentSession {
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch();
 		this.agent.setModel(nextModel);
-		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
+		await this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);
 
 		// Re-clamp thinking level for new model's capabilities
-		this.setThinkingLevel(thinkingLevel);
+		await this.setThinkingLevel(thinkingLevel);
 
 		await this._emitModelSelect(nextModel, currentModel, "cycle");
 
@@ -1489,7 +1489,7 @@ export class AgentSession {
 	 * Clamps to model capabilities based on available thinking levels.
 	 * Saves to session and settings only if the level actually changes.
 	 */
-	setThinkingLevel(level: ThinkingLevel): void {
+	async setThinkingLevel(level: ThinkingLevel): Promise<void> {
 		const availableLevels = this.getAvailableThinkingLevels();
 		const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
 
@@ -1499,7 +1499,7 @@ export class AgentSession {
 		this.agent.setThinkingLevel(effectiveLevel);
 
 		if (isChanging) {
-			this.sessionManager.appendThinkingLevelChange(effectiveLevel);
+			await this.sessionManager.appendThinkingLevelChange(effectiveLevel);
 			if (this.supportsThinking() || effectiveLevel !== "off") {
 				this.settingsManager.setDefaultThinkingLevel(effectiveLevel);
 			}
@@ -1510,7 +1510,7 @@ export class AgentSession {
 	 * Cycle to next thinking level.
 	 * @returns New level, or undefined if model doesn't support thinking
 	 */
-	cycleThinkingLevel(): ThinkingLevel | undefined {
+	async cycleThinkingLevel(): Promise<ThinkingLevel | undefined> {
 		if (!this.supportsThinking()) return undefined;
 
 		const levels = this.getAvailableThinkingLevels();
@@ -1518,7 +1518,7 @@ export class AgentSession {
 		const nextIndex = (currentIndex + 1) % levels.length;
 		const nextLevel = levels[nextIndex];
 
-		this.setThinkingLevel(nextLevel);
+		await this.setThinkingLevel(nextLevel);
 		return nextLevel;
 	}
 
@@ -1684,7 +1684,7 @@ export class AgentSession {
 				throw new Error("Compaction cancelled");
 			}
 
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension);
+			await this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension);
 			const newEntries = this.sessionManager.getEntries();
 			const sessionContext = this.sessionManager.buildSessionContext();
 			this.agent.replaceMessages(sessionContext.messages);
@@ -1902,7 +1902,7 @@ export class AgentSession {
 				return;
 			}
 
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension);
+			await this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension);
 			const newEntries = this.sessionManager.getEntries();
 			const sessionContext = this.sessionManager.buildSessionContext();
 			this.agent.replaceMessages(sessionContext.messages);
@@ -2132,17 +2132,17 @@ export class AgentSession {
 						});
 					});
 				},
-				appendEntry: (customType, data) => {
-					this.sessionManager.appendCustomEntry(customType, data);
+				appendEntry: async (customType, data) => {
+					await this.sessionManager.appendCustomEntry(customType, data);
 				},
-				setSessionName: (name) => {
-					this.sessionManager.appendSessionInfo(name);
+				setSessionName: async (name) => {
+					await this.sessionManager.appendSessionInfo(name);
 				},
 				getSessionName: () => {
 					return this.sessionManager.getSessionName();
 				},
-				setLabel: (entryId, label) => {
-					this.sessionManager.appendLabelChange(entryId, label);
+				setLabel: async (entryId, label) => {
+					await this.sessionManager.appendLabelChange(entryId, label);
 				},
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
@@ -2156,7 +2156,9 @@ export class AgentSession {
 					return true;
 				},
 				getThinkingLevel: () => this.thinkingLevel,
-				setThinkingLevel: (level) => this.setThinkingLevel(level),
+				setThinkingLevel: async (level) => {
+					await this.setThinkingLevel(level);
+				},
 			},
 			{
 				getModel: () => this.model,
@@ -2495,7 +2497,7 @@ export class AgentSession {
 						signal: this._bashAbortController.signal,
 					});
 
-			this.recordBashResult(command, result, options);
+			await this.recordBashResult(command, result, options);
 			return result;
 		} finally {
 			this._bashAbortController = undefined;
@@ -2506,7 +2508,11 @@ export class AgentSession {
 	 * Record a bash execution result in session history.
 	 * Used by executeBash and by extensions that handle bash execution themselves.
 	 */
-	recordBashResult(command: string, result: BashResult, options?: { excludeFromContext?: boolean }): void {
+	async recordBashResult(
+		command: string,
+		result: BashResult,
+		options?: { excludeFromContext?: boolean },
+	): Promise<void> {
 		const bashMessage: BashExecutionMessage = {
 			role: "bashExecution",
 			command,
@@ -2528,7 +2534,7 @@ export class AgentSession {
 			this.agent.appendMessage(bashMessage);
 
 			// Save to session
-			this.sessionManager.appendMessage(bashMessage);
+			await this.sessionManager.appendMessage(bashMessage);
 		}
 	}
 
@@ -2553,7 +2559,7 @@ export class AgentSession {
 	 * Flush pending bash messages to agent state and session.
 	 * Called after agent turn completes to maintain proper message ordering.
 	 */
-	private _flushPendingBashMessages(): void {
+	private async _flushPendingBashMessages(): Promise<void> {
 		if (this._pendingBashMessages.length === 0) return;
 
 		for (const bashMessage of this._pendingBashMessages) {
@@ -2561,7 +2567,7 @@ export class AgentSession {
 			this.agent.appendMessage(bashMessage);
 
 			// Save to session
-			this.sessionManager.appendMessage(bashMessage);
+			await this.sessionManager.appendMessage(bashMessage);
 		}
 
 		this._pendingBashMessages = [];
@@ -2600,7 +2606,7 @@ export class AgentSession {
 		this._pendingNextTurnMessages = [];
 
 		// Set new session
-		this.sessionManager.setSessionFile(sessionPath);
+		await this.sessionManager.setSessionFile(sessionPath);
 		this.agent.sessionId = this.sessionManager.getSessionId();
 
 		// Reload messages
@@ -2637,14 +2643,14 @@ export class AgentSession {
 
 		if (hasThinkingEntry) {
 			// Restore thinking level if saved (setThinkingLevel clamps to model capabilities)
-			this.setThinkingLevel(sessionContext.thinkingLevel as ThinkingLevel);
+			await this.setThinkingLevel(sessionContext.thinkingLevel as ThinkingLevel);
 		} else {
 			const availableLevels = this.getAvailableThinkingLevels();
 			const effectiveLevel = availableLevels.includes(defaultThinkingLevel)
 				? defaultThinkingLevel
 				: this._clampThinkingLevel(defaultThinkingLevel, availableLevels);
 			this.agent.setThinkingLevel(effectiveLevel);
-			this.sessionManager.appendThinkingLevelChange(effectiveLevel);
+			await this.sessionManager.appendThinkingLevelChange(effectiveLevel);
 		}
 
 		this._reconnectToAgent();
@@ -2654,8 +2660,8 @@ export class AgentSession {
 	/**
 	 * Set a display name for the current session.
 	 */
-	setSessionName(name: string): void {
-		this.sessionManager.appendSessionInfo(name);
+	async setSessionName(name: string): Promise<void> {
+		await this.sessionManager.appendSessionInfo(name);
 	}
 
 	/**
@@ -2696,9 +2702,9 @@ export class AgentSession {
 		this._pendingNextTurnMessages = [];
 
 		if (!selectedEntry.parentId) {
-			this.sessionManager.newSession({ parentSession: previousSessionFile });
+			await this.sessionManager.newSession({ parentSession: previousSessionFile });
 		} else {
-			this.sessionManager.createBranchedSession(selectedEntry.parentId);
+			await this.sessionManager.createBranchedSession(selectedEntry.parentId);
 		}
 		this.agent.sessionId = this.sessionManager.getSessionId();
 
@@ -2878,12 +2884,17 @@ export class AgentSession {
 		let summaryEntry: BranchSummaryEntry | undefined;
 		if (summaryText) {
 			// Create summary at target position (can be null for root)
-			const summaryId = this.sessionManager.branchWithSummary(newLeafId, summaryText, summaryDetails, fromExtension);
+			const summaryId = await this.sessionManager.branchWithSummary(
+				newLeafId,
+				summaryText,
+				summaryDetails,
+				fromExtension,
+			);
 			summaryEntry = this.sessionManager.getEntry(summaryId) as BranchSummaryEntry;
 
 			// Attach label to the summary entry
 			if (label) {
-				this.sessionManager.appendLabelChange(summaryId, label);
+				await this.sessionManager.appendLabelChange(summaryId, label);
 			}
 		} else if (newLeafId === null) {
 			// No summary, navigating to root - reset leaf
@@ -2895,7 +2906,7 @@ export class AgentSession {
 
 		// Attach label to target entry when not summarizing (no summary entry to label)
 		if (label && !summaryText) {
-			this.sessionManager.appendLabelChange(targetId, label);
+			await this.sessionManager.appendLabelChange(targetId, label);
 		}
 
 		// Update agent state
