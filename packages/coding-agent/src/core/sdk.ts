@@ -73,6 +73,9 @@ export interface CreateAgentSessionOptions {
 
 	/** Custom stream function (for proxy backends, etc.). Default uses streamSimple. */
 	streamFn?: StreamFn;
+
+	/** Resolves an API key dynamically for each LLM call. */
+	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 }
 
 /** Result from createAgentSession */
@@ -251,7 +254,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	let agent: Agent;
 
 	// Create convertToLlm wrapper that filters images if blockImages is enabled (defense-in-depth)
-	const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] => {
+	const convertToLlmWithBlockImages: ((messages: AgentMessage[]) => Message[] | Promise<Message[]>) | undefined = (
+		messages: AgentMessage[],
+	): Message[] => {
 		const converted = convertToLlm(messages);
 		// Check setting dynamically so mid-session changes take effect
 		if (!settingsManager.getBlockImages()) {
@@ -315,31 +320,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		transport: settingsManager.getTransport(),
 		thinkingBudgets: settingsManager.getThinkingBudgets(),
 		maxRetryDelayMs: settingsManager.getRetrySettings().maxDelayMs,
-		getApiKey: async (provider) => {
-			// Use the provider argument from the in-flight request;
-			// agent.state.model may already be switched mid-turn.
-			const resolvedProvider = provider || agent.state.model?.provider;
-			if (!resolvedProvider) {
-				throw new Error("No model selected");
-			}
-			const key = await modelRegistry.getApiKeyForProvider(resolvedProvider);
-			if (!key) {
-				const model = agent.state.model;
-				const isOAuth = model && modelRegistry.isUsingOAuth(model);
-				if (isOAuth) {
-					throw new Error(
-						`Authentication failed for "${resolvedProvider}". ` +
-							`Credentials may have expired or network is unavailable. ` +
-							`Run '/login ${resolvedProvider}' to re-authenticate.`,
-					);
-				}
-				throw new Error(
-					`No API key found for "${resolvedProvider}". ` +
-						`Set an API key environment variable or run '/login ${resolvedProvider}'.`,
-				);
-			}
-			return key;
-		},
+		getApiKey: options.getApiKey,
 		streamFn: options.streamFn,
 	});
 
